@@ -32,7 +32,9 @@ Left to right:
   `done` green, shown only while that agent's terminal isn't focused. `idle` shows nothing.
 - **Agents panel:** click "Agents" to fold it to its header (41px); open, it resizes its block so every agent shows
   without scrolling.
-- **Todo panel:** todos per space in shared `todo.bySpace` = `{ spaceId: [{ id, text, done }] }`. Circle checkbox
+- **Todo panel:** todos per space in shared `todo.bySpace` = `{ spaceId: [{ id, text, done }] }`, mirrored to
+  `<space folder>/.herdr-todo.md` (`- [ ] task` / `- [x] task`; local spaces only). The file is read each time a space is
+  shown and wins when it differs; writes refuse a stale file and reload it. Circle checkbox
   (`border` outline; done: filled `border` with a tick in `background`). Done items move to a "Done · n" section
   pinned at the bottom that opens upward. The send arrow on a task, or in the header for all open tasks, writes
   `- task` lines to the clipboard, focuses the last focused terminal and runs `terminal.paste` (no Enter).

@@ -47,7 +47,8 @@ It also installs:
   and you haven't looked. Folders with agent activity can't fold; opening a folded one selects its first branch.
 - **Todo panel** next to Files and Changes: per space, round checkboxes, done items in a collapsed section at the bottom.
   The send arrow pastes `- task` lines into the last focused terminal without pressing Enter. Open-todo counts show in the sidebar.
-  Every open task is also a Claude command, `/todo-<task>`.
+  Every open task is also a Claude command, `/todo-<task>`. Each space's list is also saved as `.herdr-todo.md`
+  (a `- [ ]` checklist) in the space's folder: commit it and the todos come along to another machine.
 - **Panels:** Files / Changes / Todo is one choice for all spaces and windows.
 - **Agents panel** at the bottom, folds by clicking "Agents", grows to fit every agent.
 

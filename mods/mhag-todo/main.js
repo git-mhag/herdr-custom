@@ -2,8 +2,8 @@
 // The send arrows paste "- task" lines into the last focused terminal without Enter, so several can be collected;
 // `todo` in a terminal prints that space's list (bin/todo.js reads shared.json).
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { theme, shared, setShared, spaces, focused, run, notify, exec, home, checking } from "herdr";
+import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
+import { theme, shared, setShared, spaces, focused, run, notify, exec, home, checking, readTextFile, writeTextFile } from "herdr";
 
 // Todos are kept per space (a branch's worktree is its own space): shared "todo.bySpace" = { spaceId: [items] }.
 const all = () => { const v = shared("todo.bySpace"); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; };
@@ -17,32 +17,63 @@ const sync = (by) => {
   exec("node", [`${home()}/.local/bin/todo.js`, "--sync", JSON.stringify(open)])
     .then(r => { if (r.code) notify({ title: "Todo: Claude commands not updated", body: r.stderr, level: "error" }); }, e => notify({ title: "Todo: Claude commands not updated", body: String(e), level: "error" }));
 };
-const save = (list) => { const id = current(); if (!id) return; const by = { ...all(), [id]: list }; setShared("todo.bySpace", by); sync(by); };
+// Textareas wrap long tasks; Enter still means "done typing", so a typed or pasted newline becomes a space.
+const oneLine = (v) => v.replace(/\s*\n\s*/g, " ").trim();
+const put = (id, list) => { const by = { ...all(), [id]: list }; setShared("todo.bySpace", by); sync(by); };
+
+// Each local space's list is also kept as a Markdown checklist in its folder, so committing it
+// carries the todos to another machine. The file wins when it differs (e.g. after a pull).
+const FILE = ".herdr-todo.md";
+const fileOf = (s) => (s && !s.machine && s.folder ? `${s.folder.replace(/[\\/]+$/, "")}/${FILE}` : null); // writeTextFile is local only
+const toMd = (list) => list.map(i => `- [${i.done ? "x" : " "}] ${i.text}\n`).join("");
+const fromMd = (md) => md.split(/\r?\n/).flatMap((l, n) => { const m = /^\s*[-*] \[([ xX])\] (.*)$/.exec(l); return m && m[2].trim() ? [{ id: `f${n}`, text: m[2].trim(), done: m[1] !== " " }] : []; });
+const seen = {}; // spaceId -> file text last read or written (writeTextFile refuses a stale one)
+const load = (s) => {
+  const path = fileOf(s);
+  if (!path || checking()) return;
+  readTextFile(path).then(text => {
+    seen[s.id] = text;
+    const list = Array.isArray(all()[s.id]) ? all()[s.id] : [];
+    if (text === null) { if (list.length) store(s, list); }
+    else if (text !== toMd(list)) put(s.id, fromMd(text));
+  }, e => notify({ title: "Todo: could not read " + FILE, body: String(e), level: "error" }));
+};
+const store = (s, list) => {
+  const path = fileOf(s);
+  if (!path || checking() || (seen[s.id] == null && !list.length)) return;
+  const text = toMd(list);
+  if (text === seen[s.id]) return;
+  writeTextFile(path, text, seen[s.id] ?? null).then(() => { seen[s.id] = text; },
+    e => { notify({ title: "Todo: " + FILE + " changed on disk, reloaded it", body: String(e), level: "warning" }); load(s); });
+};
+const save = (list) => { const s = spaces().find(x => x.active); if (!s) return; put(s.id, list); store(s, list); };
 
 export default class Todo extends View {
   init() {
     sync(all());
     this.doneOpen = false;
     this.typing = false;
-    this.input = InputState.new({});
+    this.input = TextareaState.new({});
+    this.input.set_auto_grow(1, 6);
     this.text = "";
-    this.input.on("change", (_e, cx) => { this.text = this.input.value(); cx.notify(); });
+    this.input.on("change", (_e, cx) => { if (this.input.value().includes("\n")) return this.add(cx); this.text = this.input.value(); cx.notify(); });
     this.input.on("submit", (_e, cx) => this.add(cx));
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     // Clicking a task's text edits it in place; Enter or clicking away saves (an emptied text keeps the old one).
     this.editing = null;
-    this.edit = InputState.new({});
+    this.edit = TextareaState.new({});
+    this.edit.set_auto_grow(1, 8);
+    this.edit.on("change", (_e, cx) => { if (this.edit.value().includes("\n")) this.commit(cx); });
     this.edit.on("submit", (_e, cx) => this.commit(cx));
     this.edit.on("blur", (_e, cx) => this.commit(cx));
   }
 
   add(cx) {
-    const text = this.input.value().trim();
-    if (!text) return;
-    save([...items(), { id: `${Date.now()}${Math.floor(Math.random() * 1000)}`, text, done: false }]);
+    const text = oneLine(this.input.value());
     this.input.set_value("");
     this.text = "";
+    if (text) save([...items(), { id: `${Date.now()}${Math.floor(Math.random() * 1000)}`, text, done: false }]);
     cx.notify();
   }
 
@@ -74,7 +105,7 @@ export default class Todo extends View {
     const id = this.editing;
     if (!id) return;
     this.editing = null;
-    const text = this.edit.value().trim();
+    const text = oneLine(this.edit.value());
     if (text) this.update(id, x => [{ ...x, text }]);
     cx.notify();
   }
@@ -88,7 +119,7 @@ export default class Todo extends View {
     return h_flex().id(`todo-${i.id}`).min_h(30).flex_none().px(8).py(5).gap(9).items_center().rounded(7).hover(s => s.bg(t.hover))
       .child(box)
       .child(this.editing === i.id
-        ? div().flex_1().min_w(0).h(20).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.edit).h_full().text_size(13).text_color(t.foreground))
+        ? div().flex_1().min_w(0).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Textarea.new(this.edit).w_full().text_size(13).text_color(t.foreground))
         : div().id(`todo-text-${i.id}`).flex_1().min_w(0).text_size(13).text_color(i.done ? t.dim : t.muted).cursor_text().when(i.done, el => el.line_through())
           .on_click((_e, cx) => this.startEdit(i, cx)).child(i.text))
       .when(!i.done, el => el.child(this.sendButton(`todo-send-${i.id}`, (_e, cx) => this.send([i.text], cx), t)))
@@ -101,6 +132,9 @@ export default class Todo extends View {
     const t = theme();
     const f = focused();
     if (f?.terminal) this.lastTerm = f.terminal;
+    // Re-read the folder's file whenever a space is shown again.
+    const s = spaces().find(x => x.active);
+    if (s?.id !== this.loaded) { this.loaded = s?.id; if (s) load(s); }
     const list = items();
     const open = list.filter(i => !i.done), done = list.filter(i => i.done);
     return v_flex().id("todo").size_full().min_h(0).overflow_hidden().bg(t.chrome).text_color(t.foreground).text_size(13)
@@ -108,9 +142,9 @@ export default class Todo extends View {
         .child(div().font_medium().child("Todo"))
         .child(div().flex_1().text_color(t.dim).text_right().child(open.length ? `${open.length} open` : ""))
         .when(open.length > 0, el => el.child(this.sendButton("todo-send-all", (_e, cx) => this.send(open.map(i => i.text), cx), t))))
-      .child(h_flex().flex_none().m(8).h(32).gap(6).items_center()
-        .child(div().id("todo-input").flex_1().min_w(0).h_full().px(10).flex().items_center().rounded(8).bg(t.background).cursor_text()
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).relative().child(Input.new(this.input).h_full().text_size(12).text_color(t.muted))
+      .child(h_flex().flex_none().m(8).min_h(32).gap(6).items_center()
+        .child(div().id("todo-input").flex_1().min_w(0).min_h(32).px(10).py(7).flex().items_center().rounded(8).bg(t.background).cursor_text()
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).relative().child(Textarea.new(this.input).w_full().text_size(12).text_color(t.muted))
           // Own placeholder, styled like the "Todo" header (the input's own can't be colored).
           .when(!this.text, el => el.child(div().id("todo-ph").absolute().left(10).top(0).bottom(0).flex().items_center().text_size(12).font_medium().text_color(t.dim)
             .on_click(() => this.input.focus()).child("Add a task")))))
