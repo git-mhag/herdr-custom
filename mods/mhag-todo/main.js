@@ -3,7 +3,7 @@
 // `todo` in a terminal prints that space's list (bin/todo.js reads shared.json).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
-import { theme, shared, setShared, spaces, focused, run, notify, exec, home, checking, readTextFile, writeTextFile } from "herdr";
+import { theme, shared, setShared, spaces, panes, focused, run, notify, exec, home, checking, readTextFile, writeTextFile } from "herdr";
 
 // Todos are kept per space (a branch's worktree is its own space): shared "todo.bySpace" = { spaceId: [items] }.
 const all = () => { const v = shared("todo.bySpace"); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; };
@@ -21,29 +21,41 @@ const sync = (by) => {
 const oneLine = (v) => v.replace(/\s*\n\s*/g, " ").trim();
 const put = (id, list) => { const by = { ...all(), [id]: list }; setShared("todo.bySpace", by); sync(by); };
 
-// Each local space's list is also kept as a Markdown checklist in its folder, so committing it
-// carries the todos to another machine. The file wins when it differs (e.g. after a pull).
+// Each local space's list is also kept as a Markdown checklist at the top of its git repo (worktree), so
+// committing it carries the todos to another machine. The file wins when it differs (e.g. after a pull).
 const FILE = ".herdr-todo.md";
-const fileOf = (s) => (s && !s.machine && s.folder ? `${s.folder.replace(/[\\/]+$/, "")}/${FILE}` : null); // writeTextFile is local only
 const toMd = (list) => list.map(i => `- [${i.done ? "x" : " "}] ${i.text}\n`).join("");
 const fromMd = (md) => md.split(/\r?\n/).flatMap((l, n) => { const m = /^\s*[-*] \[([ xX])\] (.*)$/.exec(l); return m && m[2].trim() ? [{ id: `f${n}`, text: m[2].trim(), done: m[1] !== " " }] : []; });
-const seen = {}; // spaceId -> file text last read or written (writeTextFile refuses a stale one)
-const load = (s) => {
-  const path = fileOf(s);
-  if (!path || checking()) return;
-  readTextFile(path).then(text => {
-    seen[s.id] = text;
+const paths = {}; // spaceId -> its file, once load found the repo
+const seen = {}; // file -> text last read or written (writeTextFile refuses a stale one)
+// A space's folder is where it was made (often home); its repo is where its first terminal is now, as in the sidebar.
+const dirOf = (s) => { const tabs = new Set((s.tabs ?? []).map(t => t.id)); return panes().find(p => tabs.has(p.tab) && p.cwd)?.cwd || s.folder; };
+const repoOf = async (s) => {
+  const dir = dirOf(s);
+  if (s.machine || !dir) return null; // writeTextFile is local only
+  const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: dir });
+  const root = r.code ? "" : r.stdout.trim();
+  const norm = (x) => x.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  return root && norm(root) !== norm(home()) ? root : null; // a dotfiles repo at home is not a project
+};
+const load = async (s) => {
+  if (checking()) return;
+  try {
+    const root = await repoOf(s);
+    if (!root) return void delete paths[s.id];
+    const path = paths[s.id] = `${root}/${FILE}`;
+    const text = seen[path] = await readTextFile(path);
     const list = Array.isArray(all()[s.id]) ? all()[s.id] : [];
     if (text === null) { if (list.length) store(s, list); }
     else if (text !== toMd(list)) put(s.id, fromMd(text));
-  }, e => notify({ title: "Todo: could not read " + FILE, body: String(e), level: "error" }));
+  } catch (e) { notify({ title: "Todo: could not read " + FILE, body: String(e), level: "error" }); }
 };
 const store = (s, list) => {
-  const path = fileOf(s);
-  if (!path || checking() || (seen[s.id] == null && !list.length)) return;
+  const path = paths[s.id];
+  if (!path || checking() || (seen[path] == null && !list.length)) return;
   const text = toMd(list);
-  if (text === seen[s.id]) return;
-  writeTextFile(path, text, seen[s.id] ?? null).then(() => { seen[s.id] = text; },
+  if (text === seen[path]) return;
+  writeTextFile(path, text, seen[path] ?? null).then(() => { seen[path] = text; },
     e => { notify({ title: "Todo: " + FILE + " changed on disk, reloaded it", body: String(e), level: "warning" }); load(s); });
 };
 const save = (list) => { const s = spaces().find(x => x.active); if (!s) return; put(s.id, list); store(s, list); };
@@ -132,9 +144,10 @@ export default class Todo extends View {
     const t = theme();
     const f = focused();
     if (f?.terminal) this.lastTerm = f.terminal;
-    // Re-read the folder's file whenever a space is shown again.
+    // Re-read the repo's file whenever a space is shown again or its terminal moves to another folder.
     const s = spaces().find(x => x.active);
-    if (s?.id !== this.loaded) { this.loaded = s?.id; if (s) load(s); }
+    const key = s && `${s.id}|${dirOf(s)}`;
+    if (key !== this.loaded) { this.loaded = key; if (s) load(s); }
     const list = items();
     const open = list.filter(i => !i.done), done = list.filter(i => i.done);
     return v_flex().id("todo").size_full().min_h(0).overflow_hidden().bg(t.chrome).text_color(t.foreground).text_size(13)
