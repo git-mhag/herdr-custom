@@ -36,7 +36,8 @@ The installer copies `layouts/mhag.json`, `themes/mhag.json` and `mods/mhag-*` i
 re-running it updates the mhag files. Switch layouts any time with `ctrl-shift-l`.
 
 It also installs:
-- `todo` into `~/.local/bin`: prints the open todos of the space the terminal belongs to (`todo --all` adds the done ones).
+- `todo` into `~/.local/bin`: prints the open todos from the current repo's `.herdr-todo.md`, or else of the space the terminal
+  belongs to (`todo --all` adds the done ones).
 - `/todo` into `~/.claude/commands`: in Claude Code, `/todo work out all todos` hands the list to the agent.
 
 ## What's different
